@@ -180,8 +180,8 @@ private fun Ribbon(
                 if (shown("Data", "sortZa")) RBtn(Icons.Default.ArrowDownward, "Sort Z to A") { m.run("data.sortDescending") }
             }
             "View" -> Group("Show") {
-                if (shown("View", "zoomOut")) RBtn(Icons.Default.ZoomOut, "Zoom out") { m.setZoom(m.zoom - 0.2f) }
-                if (shown("View", "zoomIn")) RBtn(Icons.Default.ZoomIn, "Zoom in") { m.setZoom(m.zoom + 0.2f) }
+                if (shown("View", "zoomOut")) RBtn(Icons.Default.ZoomOut, "Zoom out") { m.changeZoom(m.zoom - 0.2f) }
+                if (shown("View", "zoomIn")) RBtn(Icons.Default.ZoomIn, "Zoom in") { m.changeZoom(m.zoom + 0.2f) }
                 if (shown("View", "formulaBar")) RBtn(Icons.Default.Functions, if (showFormulaBar) "Hide formula bar" else "Show formula bar") { toggleFormulaBar() }
             }
         }
@@ -218,7 +218,7 @@ private fun FormulaBar(m: EditorModel) {
         Text("fx", Modifier.padding(horizontal = 10.dp), color = Muted, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         BasicTextField(
             value = m.draft ?: m.formulaText,
-            onValueChange = { m.setDraft(it) },
+            onValueChange = { m.updateDraft(it) },
             singleLine = true,
             textStyle = TextStyle(color = Ink, fontSize = 15.sp),
             cursorBrush = SolidColor(WordBlue),

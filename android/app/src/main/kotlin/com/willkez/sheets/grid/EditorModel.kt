@@ -163,13 +163,13 @@ class EditorModel : ViewModel() {
         anchor = sel.row to sel.col
     }
 
-    fun setZoom(z: Float) { zoom = z.coerceIn(0.6f, 1.8f) }
+    fun changeZoom(z: Float) { zoom = z.coerceIn(0.6f, 1.8f) }
 
     // ---- typing in the formula bar ------------------------------------------------------------------------------------
 
     fun startEditing() { if (draft == null) draft = formulaText; focusRequest++ }
     fun beginDraft() { if (draft == null) draft = formulaText }
-    fun setDraft(t: String) { draft = t }
+    fun updateDraft(t: String) { draft = t }
     fun cancel() { draft = null }
 
     /** Writes the draft into the active cell; Enter-style, the selection then moves down one row. */
