@@ -250,15 +250,15 @@ private fun SheetGrid(m: EditorModel) {
         Row {
             Cell("", headW, cellH, header = true, on = false)
             Row(Modifier.weight(1f).horizontalScroll(hs)) {
-                for (c in 0 until COLS) Cell(colName(c), cellW, cellH, header = true, on = c in m.sel.c0..m.sel.c1)
+                for (c in 0 until GRID_COLS) Cell(columnLabel(c), cellW, cellH, header = true, on = c in m.sel.c0..m.sel.c1)
             }
         }
         LazyColumn(Modifier.fillMaxSize()) {
-            items(ROWS) { r ->
+            items(GRID_ROWS) { r ->
                 Row {
                     Cell((r + 1).toString(), headW, cellH, header = true, on = r in m.sel.r0..m.sel.r1)
                     Row(Modifier.weight(1f).horizontalScroll(hs)) {
-                        for (c in 0 until COLS) {
+                        for (c in 0 until GRID_COLS) {
                             val inSel = m.sel.contains(r, c)
                             val active = r == m.sel.row && c == m.sel.col
                             Cell(m.cellText(r, c), cellW, cellH, selected = inSel, active = active, onClick = { m.tap(r, c) })

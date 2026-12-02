@@ -9,8 +9,8 @@ import org.json.JSONObject
 import kotlin.math.max
 import kotlin.math.min
 
-const val ROWS = 200
-const val COLS = 26
+const val GRID_ROWS = 200
+const val GRID_COLS = 26
 
 /** The selected area (0-based, inclusive) and the active cell inside it. */
 data class Sel(val row: Int, val col: Int, val r0: Int, val c0: Int, val r1: Int, val c1: Int) {
@@ -21,7 +21,7 @@ data class Sel(val row: Int, val col: Int, val r0: Int, val c0: Int, val r1: Int
 /** A workbook opened or created during this run of the app, listed under "Recent" on the Home screen. */
 class Recent(val title: String, val session: MobileSession)
 
-fun colName(index: Int): String {
+fun columnLabel(index: Int): String {
     var n = index
     val sb = StringBuilder()
     do {
@@ -31,7 +31,7 @@ fun colName(index: Int): String {
     return sb.toString()
 }
 
-fun addr(r: Int, c: Int) = colName(c) + (r + 1)
+fun addr(r: Int, c: Int) = columnLabel(c) + (r + 1)
 private fun areaAddr(r0: Int, c0: Int, r1: Int, c1: Int) = if (r0 == r1 && c0 == c1) addr(r0, c0) else addr(r0, c0) + ":" + addr(r1, c1)
 private fun params(vararg kv: Pair<String, Any>) = JSONObject(mapOf(*kv)).toString()
 
@@ -106,7 +106,7 @@ class EditorModel : ViewModel() {
             val i = s.selection()
             val now = Sel(i.activeRow.toInt(), i.activeCol.toInt(), i.r0.toInt(), i.c0.toInt(), i.r1.toInt(), i.c1.toInt())
             sel = now
-            cells = s.grid(0u, 0u, ROWS.toUInt(), COLS.toUInt()).associate { (it.row.toInt() * 1000 + it.col.toInt()) to it.text }
+            cells = s.grid(0u, 0u, GRID_ROWS.toUInt(), GRID_COLS.toUInt()).associate { (it.row.toInt() * 1000 + it.col.toInt()) to it.text }
             formulaText = s.editText(now.row.toUInt(), now.col.toUInt())
             summary = s.summary()
             canUndo = s.canUndo()
@@ -213,6 +213,6 @@ class EditorModel : ViewModel() {
     // ---- row / column helpers -----------------------------------------------------------------------------------------
 
     fun rowSpan() = "${sel.r0 + 1}:${sel.r1 + 1}"
-    fun colSpan() = "${colName(sel.c0)}:${colName(sel.c1)}"
+    fun colSpan() = "${columnLabel(sel.c0)}:${columnLabel(sel.c1)}"
     fun color(id: String, hex: String) = run(id, params("color" to hex))
 }
