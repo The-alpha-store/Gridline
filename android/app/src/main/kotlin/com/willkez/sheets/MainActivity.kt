@@ -3,17 +3,20 @@ package com.willkez.sheets
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
-import com.willkez.sheets.grid.GridScreen
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.willkez.sheets.grid.EditorModel
 import com.willkez.sheets.ui.Pal
 
-/** TODO(step 3): replace with Splash -> Onboarding -> Home -> GridScreen (see docs/KICKOFF_PROMPT.md). */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         setContent {
             Pal.systemDark = isSystemInDarkTheme()
-            GridScreen()
+            val model: EditorModel = viewModel()
+            AppRoot(model)
         }
     }
 }

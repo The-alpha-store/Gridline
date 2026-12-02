@@ -20,6 +20,14 @@ fn fail<E: std::fmt::Display>(e: E) -> BridgeError { BridgeError::Failed(e.to_st
 #[derive(uniffi::Record)]
 pub struct GridCell { pub row: u32, pub col: u32, pub text: String }
 
+/// The current selection: the active cell plus the corners of the selected area (all 0-based).
+#[derive(uniffi::Record)]
+pub struct SelectionInfo { pub active_row: u32, pub active_col: u32, pub r0: u32, pub c0: u32, pub r1: u32, pub c1: u32 }
+
+fn num(n: f64) -> String {
+    if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", n as i64) } else { format!("{n:.4}").trim_end_matches('0').trim_end_matches('.').to_string() }
+}
+
 #[derive(uniffi::Object)]
 pub struct MobileSession { inner: Mutex<Session> }
 
@@ -45,6 +53,56 @@ impl MobileSession {
     pub fn commands_json(&self) -> Result<String, BridgeError> {
         let s = self.inner.lock().map_err(fail)?;
         serde_json::to_string(&s.commands()).map_err(fail)
+    }
+
+    /// A session holding just the workbook in `bytes` (xlsx/csv, the extension of `name` picks the reader).
+    #[uniffi::constructor]
+    pub fn from_bytes(name: String, bytes: Vec<u8>) -> Result<Self, BridgeError> {
+        let (wb, _warnings) = io::open_bytes(&name, &bytes).map_err(fail)?;
+        let mut s = Session::new();
+        s.add_document(DocState::new(wb, Some(name.clone()), name, Trust::FromFile));
+        Ok(Self { inner: Mutex::new(s) })
+    }
+
+    /// Active cell and selected area, for drawing the selection and addressing commands.
+    pub fn selection(&self) -> Result<SelectionInfo, BridgeError> {
+        let s = self.inner.lock().map_err(fail)?;
+        let d = s.doc().map_err(fail)?;
+        let cur = d.selection.current();
+        Ok(SelectionInfo {
+            active_row: d.selection.active.row,
+            active_col: d.selection.active.col,
+            r0: cur.start.row,
+            c0: cur.start.col,
+            r1: cur.end.row,
+            c1: cur.end.col,
+        })
+    }
+
+    pub fn can_undo(&self) -> bool { self.inner.lock().map(|s| s.doc().map(|d| !d.undo.is_empty()).unwrap_or(false)).unwrap_or(false) }
+    pub fn can_redo(&self) -> bool { self.inner.lock().map(|s| s.doc().map(|d| !d.redo.is_empty()).unwrap_or(false)).unwrap_or(false) }
+
+    /// Forget undo/redo and mark the workbook as saved: used after a template is filled in, so Undo cannot take it apart.
+    pub fn reset_history(&self) -> Result<(), BridgeError> {
+        let mut s = self.inner.lock().map_err(fail)?;
+        let d = s.doc_mut().map_err(fail)?;
+        d.undo.clear();
+        d.redo.clear();
+        d.saved = d.wb.clone();
+        Ok(())
+    }
+
+    /// Status-bar text for the selection, e.g. "Average 14.5  ·  Count 2  ·  Sum 29" (empty for one plain cell).
+    pub fn summary(&self) -> Result<String, BridgeError> {
+        let s = self.inner.lock().map_err(fail)?;
+        let d = s.doc().map_err(fail)?;
+        let Some(sheet) = gridcraft_engine::active_sheet(&s) else { return Ok(String::new()) };
+        let st = display::stats(sheet, &d.selection.ranges);
+        Ok(match (st.numeric, st.average) {
+            (n, Some(avg)) if n > 0 && st.count > 1 => format!("Average {}  ·  Count {}  ·  Sum {}", num(avg), st.count, num(st.sum)),
+            _ if st.count > 1 => format!("Count {}", st.count),
+            _ => String::new(),
+        })
     }
 
     /// Displayed text of a window of the active sheet. The grid view is YOURS to build:
@@ -111,6 +169,21 @@ mod tests {
         assert_eq!(a3.as_deref(), Some("12"));
         assert_eq!(session.edit_text(2, 0)?, "=SUM(A1:A2)");
         assert!(!session.commands_json()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn selection_undo_and_summary() -> Result<(), BridgeError> {
+        let session = MobileSession::new();
+        session.execute("cell.set".into(), r#"{"cell":"A1","input":"10"}"#.into())?;
+        session.execute("cell.set".into(), r#"{"cell":"A2","input":"20"}"#.into())?;
+        assert!(session.can_undo());
+        session.execute("selection.set".into(), r#"{"range":"A1:B2","active":"A1"}"#.into())?;
+        let sel = session.selection()?;
+        assert_eq!((sel.r0, sel.c0, sel.r1, sel.c1), (0, 0, 1, 1));
+        assert!(session.summary()?.contains("Sum 30"));
+        session.reset_history()?;
+        assert!(!session.can_undo());
         Ok(())
     }
 

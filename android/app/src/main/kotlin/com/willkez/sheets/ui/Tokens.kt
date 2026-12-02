@@ -12,3 +12,6 @@ val WordBlue: Color get() = if (Pal.dark) lerp(BRAND, Color.White, 0.28f) else B
 val WordBlueDark: Color get() = if (Pal.dark) lerp(BRAND_DARK, Color.White, 0.28f) else BRAND_DARK
 /** Flat on purpose: students asked for fewer colours, no gradients in the app chrome. */
 val ThemeGradient: List<Color> get() = listOf(WordBlue, WordBlue)
+
+/** The Home screen's header and primary button: a calm slate, the only other colour besides the brand green. */
+val HomeSlate: Color get() = if (Pal.dark) Color(0xFF3A4852) else Color(0xFF485B69)
