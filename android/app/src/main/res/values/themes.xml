@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.Sheets" parent="android:Theme.Material.Light.NoActionBar">
+        <!-- Same blue as the splash, so there is no white flash while the app starts. -->
+        <item name="android:windowBackground">@color/sheets_splash</item>
+    </style>
+</resources>

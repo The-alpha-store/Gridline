@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.Sheets" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/sheets_splash</item>
+        <item name="android:windowSplashScreenBackground">@color/sheets_splash</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+    </style>
+</resources>
