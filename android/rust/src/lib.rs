@@ -1,5 +1,5 @@
 //! UniFFI bridge: Kotlin talks to one `MobileSession`; the UI never sees the workbook model.
-//! UNVERIFIED STUB written from reading the engine source (not compiled).
+//! Written against the engine source in crates/engine (signatures checked by reading); NOT yet compiled.
 //! Pattern copied from Inkwell: execute(commandId, json) + small read-only views.
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
@@ -41,11 +41,10 @@ impl MobileSession {
         Ok(out.to_string())
     }
 
-    /// The command catalogue (id, label, enabled…) so the UI/AI can be built from data.
+    /// The command catalogue (id, label, enabled…) as a JSON array, so the UI/AI can be built from data.
     pub fn commands_json(&self) -> Result<String, BridgeError> {
         let s = self.inner.lock().map_err(fail)?;
-        let list: Vec<String> = s.commands().iter().map(|c| format!("{c:?}")).collect();
-        Ok(list.join("\n")) // TODO: serialise CommandInfo properly once its fields are known
+        serde_json::to_string(&s.commands()).map_err(fail)
     }
 
     /// Displayed text of a window of the active sheet. The grid view is YOURS to build:
@@ -93,5 +92,31 @@ impl MobileSession {
         let s = self.inner.lock().map_err(fail)?;
         let d = s.doc().map_err(fail)?;
         io::save_bytes(&d.wb, &name).map_err(fail)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Host-side proof that the bridge talks to the real engine: set cells, calculate, read the grid back.
+    #[test]
+    fn set_cells_and_read_grid() -> Result<(), BridgeError> {
+        let session = MobileSession::new();
+        session.execute("cell.set".into(), r#"{"cell":"A1","input":"5"}"#.into())?;
+        session.execute("cell.set".into(), r#"{"cell":"A2","input":"7"}"#.into())?;
+        session.execute("cell.set".into(), r#"{"cell":"A3","input":"=SUM(A1:A2)"}"#.into())?;
+        let cells = session.grid(0, 0, 5, 3)?;
+        let a3 = cells.iter().find(|c| c.row == 2 && c.col == 0).map(|c| c.text.clone());
+        assert_eq!(a3.as_deref(), Some("12"));
+        assert_eq!(session.edit_text(2, 0)?, "=SUM(A1:A2)");
+        assert!(!session.commands_json()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn bad_json_is_an_error_not_a_panic() {
+        let session = MobileSession::new();
+        assert!(session.execute("cell.set".into(), "not json".into()).is_err());
     }
 }
