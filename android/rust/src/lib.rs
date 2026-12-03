@@ -4,6 +4,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 use gridcraft_core::{CellRef, RangeRef};
+use gridcraft_model::{Color, HAlign, PatternType, Underline};
 use gridcraft_engine::{display, io, Session, Trust, DocState};
 use std::sync::Mutex;
 
@@ -23,6 +24,23 @@ pub struct GridCell { pub row: u32, pub col: u32, pub text: String }
 /// The current selection: the active cell plus the corners of the selected area (all 0-based).
 #[derive(uniffi::Record)]
 pub struct SelectionInfo { pub active_row: u32, pub active_col: u32, pub r0: u32, pub c0: u32, pub r1: u32, pub c1: u32 }
+
+/// A visible cell with the formatting the grid needs to draw it like Excel does.
+/// `fg`/`bg` are 0xRRGGBB, or -1 for automatic text colour / no fill. `align`: 0 general, 1 left, 2 centre, 3 right.
+#[derive(uniffi::Record)]
+pub struct StyledCell {
+    pub row: u32, pub col: u32, pub text: String,
+    pub bold: bool, pub italic: bool, pub underline: bool, pub strike: bool,
+    pub size: f32, pub fg: i32, pub bg: i32, pub align: u8,
+}
+
+/// One button of Excel's ribbon that this engine implements (tab, group, label as Excel shows them).
+#[derive(uniffi::Record)]
+pub struct CatalogItem { pub tab: String, pub group: String, pub label: String, pub id: String, pub params: String, pub shortcut: String }
+
+/// Every command the engine has (for "Tell me what you want to do"), with whether it can run right now.
+#[derive(uniffi::Record)]
+pub struct CommandEntry { pub id: String, pub label: String, pub location: String, pub params: String, pub enabled: bool }
 
 fn num(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", n as i64) } else { format!("{n:.4}").trim_end_matches('0').trim_end_matches('.').to_string() }
@@ -105,6 +123,99 @@ impl MobileSession {
         })
     }
 
+    /// Like `grid`, but with each cell's formatting (fill, font colour, bold/italic/underline/strike, alignment).
+    pub fn grid_styled(&self, row0: u32, col0: u32, rows: u32, cols: u32) -> Result<Vec<StyledCell>, BridgeError> {
+        let s = self.inner.lock().map_err(fail)?;
+        let d: &DocState = s.doc().map_err(fail)?;
+        let Some(sheet) = gridcraft_engine::active_sheet(&s) else { return Ok(vec![]) };
+        let theme = &d.wb.theme;
+        let rgb = |c: &Color| c.resolve(theme).map_or(-1, |[r, g, b]| ((i32::from(r)) << 16) | ((i32::from(g)) << 8) | i32::from(b));
+        let mut out = Vec::new();
+        for r in row0..row0 + rows {
+            for c in col0..col0 + cols {
+                let cr = CellRef::new(r, c);
+                let text = display::cell_text(&d.wb, sheet, cr);
+                let Some(cell) = sheet.cell(cr) else {
+                    if !text.is_empty() {
+                        out.push(StyledCell { row: r, col: c, text, bold: false, italic: false, underline: false, strike: false, size: 11.0, fg: -1, bg: -1, align: 0 });
+                    }
+                    continue;
+                };
+                let st = d.wb.styles.get(cell.style);
+                let solid = matches!(st.fill.pattern, PatternType::Solid);
+                let bg = if solid { rgb(&st.fill.fg) } else { -1 };
+                if text.is_empty() && bg < 0 { continue; }
+                let align = match st.align.h { HAlign::Left => 1, HAlign::Center | HAlign::CenterAcross => 2, HAlign::Right => 3, _ => 0 };
+                out.push(StyledCell {
+                    row: r, col: c, text,
+                    bold: st.font.bold, italic: st.font.italic,
+                    underline: !matches!(st.font.underline, Underline::None), strike: st.font.strike,
+                    size: st.font.size, fg: rgb(&st.font.color), bg, align,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Column widths (first `cols` columns) and row heights (first `rows` rows) of the active sheet, in pixels at 96 dpi; 0 = hidden.
+    pub fn col_widths(&self, cols: u32) -> Vec<f32> {
+        let Ok(s) = self.inner.lock() else { return vec![] };
+        let Some(sheet) = gridcraft_engine::active_sheet(&s) else { return vec![] };
+        (0..cols).map(|c| sheet.col_width(c)).collect()
+    }
+    pub fn row_heights(&self, rows: u32) -> Vec<f32> {
+        let Ok(s) = self.inner.lock() else { return vec![] };
+        let Some(sheet) = gridcraft_engine::active_sheet(&s) else { return vec![] };
+        (0..rows).map(|r| sheet.row_height(r)).collect()
+    }
+
+    /// Sheet names in tab order, and which one is showing.
+    pub fn sheet_names(&self) -> Vec<String> {
+        let Ok(s) = self.inner.lock() else { return vec![] };
+        s.doc().map(|d| d.wb.sheets.iter().map(|sh| sh.name.clone()).collect()).unwrap_or_default()
+    }
+    pub fn active_sheet_index(&self) -> u32 {
+        let Ok(s) = self.inner.lock() else { return 0 };
+        s.doc().map(|d| d.wb.active_sheet() as u32).unwrap_or(0)
+    }
+
+    /// Excel's ribbon (tab, group, label) restricted to the commands this engine has: the phone ribbon is built from it.
+    pub fn ribbon_catalog(&self) -> Vec<CatalogItem> {
+        let Ok(s) = self.inner.lock() else { return vec![] };
+        let cmds = s.commands();
+        gridcraft_engine::catalog::CATALOG
+            .iter()
+            .filter_map(|(id, tab, group, label)| {
+                let c = cmds.iter().find(|c| c.id == *id)?;
+                Some(CatalogItem {
+                    tab: (*tab).to_string(), group: (*group).to_string(), label: (*label).to_string(), id: (*id).to_string(),
+                    params: c.params.to_string(), shortcut: c.shortcut.unwrap_or("").to_string(),
+                })
+            })
+            .collect()
+    }
+
+    /// The whole command list, for the "Tell me" search.
+    pub fn all_commands(&self) -> Vec<CommandEntry> {
+        let Ok(s) = self.inner.lock() else { return vec![] };
+        s.commands()
+            .into_iter()
+            .map(|c| CommandEntry { id: c.id.to_string(), label: c.label.to_string(), location: c.menu.join(" › "), params: c.params.to_string(), enabled: c.enabled })
+            .collect()
+    }
+
+    /// Ids of the commands that can run right now (greys out ribbon buttons, shows contextual tabs).
+    pub fn enabled_commands(&self) -> Vec<String> {
+        let Ok(s) = self.inner.lock() else { return vec![] };
+        s.commands().into_iter().filter(|c| c.enabled).map(|c| c.id.to_string()).collect()
+    }
+
+    /// Requests the last commands made of the UI (open a dialog, show a message…), as JSON, oldest first.
+    pub fn take_ui_requests(&self) -> Vec<String> {
+        let Ok(mut s) = self.inner.lock() else { return vec![] };
+        s.take_ui_requests().iter().filter_map(|r| serde_json::to_string(r).ok()).collect()
+    }
+
     /// Displayed text of a window of the active sheet. The grid view is YOURS to build:
     /// GridCraft has no layout API for a touch grid, only cell_text per cell.
     pub fn grid(&self, row0: u32, col0: u32, rows: u32, cols: u32) -> Result<Vec<GridCell>, BridgeError> {
@@ -184,6 +295,23 @@ mod tests {
         assert!(session.summary()?.contains("Sum 30"));
         session.reset_history()?;
         assert!(!session.can_undo());
+        Ok(())
+    }
+
+    #[test]
+    fn styled_grid_catalog_and_sheets() -> Result<(), BridgeError> {
+        let session = MobileSession::new();
+        session.execute("cell.set".into(), r#"{"cell":"A1","input":"Hi"}"#.into())?;
+        session.execute("selection.set".into(), r#"{"range":"A1"}"#.into())?;
+        session.execute("home.bold".into(), "{}".into())?;
+        session.execute("home.fillColor".into(), r##"{"color":"#FFFF00"}"##.into())?;
+        let cells = session.grid_styled(0, 0, 3, 3)?;
+        let a1 = cells.iter().find(|c| c.row == 0 && c.col == 0);
+        assert!(a1.is_some_and(|c| c.bold && c.bg == 0xFFFF00));
+        assert!(session.ribbon_catalog().len() > 100);
+        assert!(session.enabled_commands().iter().any(|id| id == "home.bold"));
+        assert!(!session.sheet_names().is_empty());
+        assert_eq!(session.col_widths(3).len(), 3);
         Ok(())
     }
 

@@ -3,7 +3,12 @@ package com.willkez.sheets.grid
 import android.util.Log
 import androidx.compose.runtime.*
 import androidx.lifecycle.ViewModel
+import android.content.Intent
+import android.net.Uri
 import com.willkez.sheets.bridge.MobileSession
+import com.willkez.sheets.bridge.StyledCell
+import com.willkez.sheets.ui.Cmd
+import com.willkez.sheets.ui.RibbonModel
 import com.willkez.sheets.data.Template
 import org.json.JSONObject
 import kotlin.math.max
@@ -20,6 +25,16 @@ data class Sel(val row: Int, val col: Int, val r0: Int, val c0: Int, val r1: Int
 
 /** A workbook opened or created during this run of the app, listed under "Recent" on the Home screen. */
 class Recent(val title: String, val session: MobileSession)
+
+/** What is open over the editor, if anything. */
+sealed interface Panel {
+    data class Form(val cmd: Cmd) : Panel
+    data class Color(val kind: String) : Panel
+    data class Rename(val index: Int, val name: String) : Panel
+    data object Find : Panel
+    data object TellMe : Panel
+    data object Functions : Panel
+}
 
 fun columnLabel(index: Int): String {
     var n = index
@@ -45,7 +60,19 @@ class EditorModel : ViewModel() {
     /** Bumped after every change so the grid redraws. */
     var version by mutableIntStateOf(0); private set
     var sel by mutableStateOf(Sel(0, 0, 0, 0, 0, 0)); private set
-    var cells by mutableStateOf<Map<Int, String>>(emptyMap()); private set
+    var styled by mutableStateOf<Map<Int, StyledCell>>(emptyMap()); private set
+    var colPx by mutableStateOf<List<Float>>(emptyList()); private set
+    var rowPx by mutableStateOf<List<Float>>(emptyList()); private set
+    var sheets by mutableStateOf<List<String>>(emptyList()); private set
+    var activeSheet by mutableIntStateOf(0); private set
+    var ribbon by mutableStateOf<RibbonModel?>(null); private set
+    var enabled by mutableStateOf<Set<String>>(emptySet()); private set
+    var panel by mutableStateOf<Panel?>(null)
+    /** Set when the engine asks for a file dialog ("open" / "saveAs"); the screen answers it and clears it. */
+    var hostRequest by mutableStateOf<String?>(null)
+    var openUrl by mutableStateOf<String?>(null)
+    var findWhat by mutableStateOf("")
+    var findWith by mutableStateOf("")
     var formulaText by mutableStateOf(""); private set
     var summary by mutableStateOf(""); private set
     var canUndo by mutableStateOf(false); private set
@@ -63,7 +90,9 @@ class EditorModel : ViewModel() {
     private var anchor = 0 to 0
     private var lastCopied: String? = null
 
-    fun cellText(r: Int, c: Int): String = cells[r * 1000 + c].orEmpty()
+    fun cell(r: Int, c: Int): StyledCell? = styled[r * 1000 + c]
+    fun cellText(r: Int, c: Int): String = cell(r, c)?.text.orEmpty()
+    fun isEnabled(id: String) = id in enabled
 
     // ---- opening --------------------------------------------------------------------------------------------------
 
@@ -73,6 +102,8 @@ class EditorModel : ViewModel() {
         draft = null
         extend = false
         if (recents.none { it.session === s }) recents.add(0, Recent(name, s))
+        ribbon = try { RibbonModel.from(s.ribbonCatalog()) } catch (e: Throwable) { Log.e("Gridline", "Catalog failed", e); null }
+        panel = null
         refresh()
     }
 
@@ -106,7 +137,12 @@ class EditorModel : ViewModel() {
             val i = s.selection()
             val now = Sel(i.activeRow.toInt(), i.activeCol.toInt(), i.r0.toInt(), i.c0.toInt(), i.r1.toInt(), i.c1.toInt())
             sel = now
-            cells = s.grid(0u, 0u, GRID_ROWS.toUInt(), GRID_COLS.toUInt()).associate { (it.row.toInt() * 1000 + it.col.toInt()) to it.text }
+            styled = s.gridStyled(0u, 0u, GRID_ROWS.toUInt(), GRID_COLS.toUInt()).associateBy { it.row.toInt() * 1000 + it.col.toInt() }
+            colPx = s.colWidths(GRID_COLS.toUInt())
+            rowPx = s.rowHeights(GRID_ROWS.toUInt())
+            sheets = s.sheetNames()
+            activeSheet = s.activeSheetIndex().toInt()
+            enabled = s.enabledCommands().toHashSet()
             formulaText = s.editText(now.row.toUInt(), now.col.toUInt())
             summary = s.summary()
             canUndo = s.canUndo()
@@ -130,7 +166,54 @@ class EditorModel : ViewModel() {
             Log.e("Gridline", "Command $id failed: ${e.message}")
             message = "That didn't work. Check the selected cells and try again."
         }
+        handleRequests(s)
         refresh()
+    }
+
+    /** Commands that need a dialog only *ask* for it; answer the ones the phone can, tell the user about the rest. */
+    private fun handleRequests(s: MobileSession) {
+        val raw = try { s.takeUiRequests() } catch (e: Throwable) { return }
+        for (r in raw) {
+            val o = try { JSONObject(r) } catch (e: Throwable) { continue }
+            when (val kind = o.keys().asSequence().firstOrNull()) {
+                "Message" -> message = o.optString(kind)
+                "EditCell" -> { draft = o.optString(kind).takeIf { it.isNotEmpty() && it != "null" } ?: formulaText; focusRequest++ }
+                "OpenUrl" -> openUrl = o.optString(kind)
+                "Dialog" -> {
+                    val name = o.optJSONArray(kind)?.optString(0).orEmpty()
+                    when (name) {
+                        "open" -> hostRequest = "open"
+                        "saveAs" -> hostRequest = "saveAs"
+                        "saveChanges" -> Unit
+                        "insertFunction" -> panel = Panel.Functions
+                        else -> message = "That dialog is not on the phone yet. The ribbon buttons cover the same things."
+                    }
+                }
+            }
+        }
+    }
+
+    /** A ribbon or search-result tap: runs straight away, or asks for the missing input first. */
+    fun exec(c: Cmd) {
+        if (c.needsInput) panel = Panel.Form(c) else run(c.id)
+    }
+
+    fun submit(c: Cmd, json: String) { panel = null; run(c.id, json) }
+
+    fun insertFunction(name: String) {
+        panel = null
+        draft = "=$name("
+        focusRequest++
+    }
+
+    fun find(what: String, matchCase: Boolean, whole: Boolean) = run("edit.find", params("what" to what, "matchCase" to matchCase, "wholeCell" to whole))
+    fun replace(what: String, with: String, matchCase: Boolean, whole: Boolean, all: Boolean) =
+        run("edit.replace", params("what" to what, "with" to with, "matchCase" to matchCase, "wholeCell" to whole, "all" to all))
+    fun activateSheet(i: Int) = run("sheet.activate", params("sheet" to i))
+    fun renameSheet(i: Int, name: String) { panel = null; run("sheet.rename", params("sheet" to i, "name" to name)) }
+
+    fun newBlank() {
+        try { open(MobileSession(), "Untitled") } catch (e: Throwable) { message = "Gridline could not create a workbook." }
     }
 
     fun undo() = run("edit.undo")

@@ -35,6 +35,20 @@ docs/ KICKOFF_PROMPT.md FEASIBILITY.md INKWELL_LESSONS.md
 **Status: nothing compiled yet** (the sandbox has no network for cargo/Gradle); the first CI run is the real test.
 Placeholder logo; replace it.
 
+## How the ribbon works (same idea as InkType)
+Gridline does not hand-draw 300 buttons. The Rust bridge asks the engine for Excel's own ribbon tree
+(`gridcraft_engine::catalog::CATALOG`: tab, group, label) intersected with the commands the engine really has, and the
+Kotlin ribbon (`grid/Ribbon.kt`) draws every tab and group from that list: 7 tabs (Home, Insert, Page Layout, Formulas,
+Data, Review, View) plus contextual tabs (Table Design, PivotTable Analyze/Design) that appear when they apply.
+Home's Clipboard/Font/Alignment/Number groups are hand-drawn; everything else is generic. Rules:
+- A command with no required input runs at once; one with required input opens a generated form (`grid/Panels.kt`,
+  parameters parsed from the engine's `params` text in `ui/RibbonModel.kt`); a command whose only input is a choice
+  (borders, chart type…) becomes a menu.
+- Commands that need a dialog only *ask* for it (`take_ui_requests`); the phone answers `open`, `saveAs`, `insertFunction`
+  and tells the user about the rest. Phone-only routes (clipboard, files, zoom, Find) live in `grid/Dispatcher.kt`.
+- Hidden for now: Draw, Automate, Developer tabs and Insert > Charts/Sparklines/Illustrations/Text (see `HIDDEN_GROUPS`).
+- "Tell me" (magnifier in the top bar) searches every engine command, not just the ribbon's.
+
 ## What the CI does first
 `android/scripts/prepare-rust.sh` stops with a clear message if `crates/`/`Cargo.toml` are missing and adds the Android
 Rust targets. `android/rust/Cargo.lock` is upstream's lock file, so dependency versions match the engine.
