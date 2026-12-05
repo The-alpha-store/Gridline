@@ -39,7 +39,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.willkez.sheets.bridge.StyledCell
 import com.willkez.sheets.ui.*
 import kotlin.math.max
 
@@ -59,7 +58,7 @@ fun EditorScreen(
 
     val actions = EditorActions(
         openFile = onOpenFile, save = onSave, close = onBack,
-        copy = { cut -> model.copy(cut)?.let { clipboard.setText(AnnotatedString(it)) } },
+        copy = { cut -> model.copy(cut) { text -> clipboard.setText(AnnotatedString(text)) } },
         paste = { model.paste(clipboard.getText()?.text) },
     )
     val d = Dispatcher(model, actions)
@@ -98,7 +97,7 @@ fun EditorScreen(
         )
         if (ribbonOpen) RibbonBody(model, tab, d)
         if (showFormulaBar) FormulaBar(model)
-        Box(Modifier.weight(1f)) { SheetGrid(model) }
+        Box(Modifier.weight(1f)) { GridArea(model, d, actions) }
         SheetTabs(model)
         StatusBar(model)
         QuickBar(model, d, actions)
@@ -139,7 +138,10 @@ private fun FormulaBar(m: EditorModel) {
     LaunchedEffect(m.focusRequest) { if (m.focusRequest > 0) runCatching { focus.requestFocus() } }
     val editing = m.draft != null
     Row(Modifier.fillMaxWidth().background(Surf).padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(addr(m.sel.row, m.sel.col), Modifier.width(52.dp), color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        Text(
+            addr(m.sel.row, m.sel.col), Modifier.width(60.dp).clickable { m.panel = Panel.GoTo }.padding(vertical = 10.dp),
+            color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
+        )
         Box(Modifier.width(1.dp).height(24.dp).background(Hairline))
         Text(
             "fx", Modifier.clickable { m.panel = Panel.Functions }.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -158,7 +160,8 @@ private fun FormulaBar(m: EditorModel) {
         )
         if (editing) {
             IconButton({ m.cancel() }, Modifier.size(40.dp)) { Icon(Icons.Default.Close, "Cancel", tint = Muted) }
-            IconButton({ m.commit() }, Modifier.size(40.dp)) { Icon(Icons.Default.Check, "Done", tint = WordBlue) }
+            IconButton({ m.commit(move = true, right = true) }, Modifier.size(40.dp)) { Icon(Icons.Default.ArrowForward, "Enter and go right", tint = WordBlue) }
+            IconButton({ m.commit() }, Modifier.size(40.dp)) { Icon(Icons.Default.Check, "Enter", tint = WordBlue) }
         }
     }
     HorizontalDivider(color = Hairline)
@@ -167,36 +170,47 @@ private fun FormulaBar(m: EditorModel) {
 // ---- grid -----------------------------------------------------------------------------------------------------------
 
 @Composable
-private fun SheetGrid(m: EditorModel) {
-    val hs = rememberScrollState()
-    val z = m.zoom
-    fun colW(c: Int): Dp = ((m.colPx.getOrNull(c) ?: 64f) * 1.3f * z).dp
-    fun rowH(r: Int): Dp {
-        val px = m.rowPx.getOrNull(r) ?: 20f
-        return if (px <= 0f) 0.dp else (max(px * 1.6f, 30f) * z).dp
-    }
-    val headW = 44.dp * z
-    Column(Modifier.fillMaxSize()) {
-        Row {
-            HeaderCell("", headW, 30.dp * z, on = false)
-            Row(Modifier.weight(1f).horizontalScroll(hs)) {
-                for (c in 0 until GRID_COLS) HeaderCell(columnLabel(c), colW(c), 30.dp * z, on = c in m.sel.c0..m.sel.c1)
-            }
-        }
-        LazyColumn(Modifier.fillMaxSize()) {
-            items(GRID_ROWS) { r ->
-                val h = rowH(r)
-                if (h > 0.dp) {
-                    Row {
-                        HeaderCell((r + 1).toString(), headW, h, on = r in m.sel.r0..m.sel.r1)
-                        Row(Modifier.weight(1f).horizontalScroll(hs)) {
-                            for (c in 0 until GRID_COLS) {
-                                GridCell(
-                                    m.cell(r, c), colW(c), h, z,
-                                    selected = m.sel.contains(r, c), active = r == m.sel.row && c == m.sel.col,
-                                    onClick = { m.tap(r, c) },
-                                )
-                            }
+private fun GridArea(m: EditorModel, d: Dispatcher, actions: EditorActions) {
+    var menu by remember { mutableStateOf<MenuTarget?>(null) }
+    Box(Modifier.fillMaxSize()) {
+        SheetCanvas(m, onMenu = { menu = it })
+        menu?.let { t ->
+            Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(t.x.toInt(), t.y.toInt()) }) {
+                DropdownMenu(true, { menu = null }) {
+                    val close = { menu = null }
+                    when (t) {
+                        is MenuTarget.Cell -> {
+                            MenuItem("Edit") { close(); m.startEditing() }
+                            MenuItem("Cut") { close(); actions.copy(true) }
+                            MenuItem("Copy") { close(); actions.copy(false) }
+                            MenuItem("Paste") { close(); actions.paste() }
+                            MenuItem("Clear contents") { close(); d.id("edit.clearContents") }
+                            HorizontalDivider()
+                            MenuItem("Insert row") { close(); m.run("home.insertRows", """{"rows":"${m.rowSpan()}"}""") }
+                            MenuItem("Insert column") { close(); m.run("home.insertColumns", """{"cols":"${m.colSpan()}"}""") }
+                            MenuItem("Delete row") { close(); m.run("home.deleteRows", """{"rows":"${m.rowSpan()}"}""") }
+                            MenuItem("Delete column") { close(); m.run("home.deleteColumns", """{"cols":"${m.colSpan()}"}""") }
+                            MenuItem("Fill down") { close(); d.id("edit.fillDown") }
+                        }
+                        is MenuTarget.Column -> {
+                            MenuItem("Cut") { close(); actions.copy(true) }
+                            MenuItem("Copy") { close(); actions.copy(false) }
+                            MenuItem("Paste") { close(); actions.paste() }
+                            HorizontalDivider()
+                            MenuItem("Insert column") { close(); m.run("home.insertColumns", """{"cols":"${m.colSpan()}"}""") }
+                            MenuItem("Delete column") { close(); m.run("home.deleteColumns", """{"cols":"${m.colSpan()}"}""") }
+                            MenuItem("Hide") { close(); m.run("home.hideColumns", """{"cols":"${m.colSpan()}"}""") }
+                            MenuItem("Column width…") { close(); m.panel = Panel.Form(Cmd("home.columnWidth", "Column width", "Home", "Cells", "{cols?, width: 64}", "")) }
+                        }
+                        is MenuTarget.Row -> {
+                            MenuItem("Cut") { close(); actions.copy(true) }
+                            MenuItem("Copy") { close(); actions.copy(false) }
+                            MenuItem("Paste") { close(); actions.paste() }
+                            HorizontalDivider()
+                            MenuItem("Insert row") { close(); m.run("home.insertRows", """{"rows":"${m.rowSpan()}"}""") }
+                            MenuItem("Delete row") { close(); m.run("home.deleteRows", """{"rows":"${m.rowSpan()}"}""") }
+                            MenuItem("Hide") { close(); m.run("home.hideRows", """{"rows":"${m.rowSpan()}"}""") }
+                            MenuItem("Row height…") { close(); m.panel = Panel.Form(Cmd("home.rowHeight", "Row height", "Home", "Cells", "{rows?, height: 20}", "")) }
                         }
                     }
                 }
@@ -206,47 +220,7 @@ private fun SheetGrid(m: EditorModel) {
 }
 
 @Composable
-private fun HeaderCell(text: String, w: Dp, h: Dp, on: Boolean) {
-    Box(
-        Modifier.width(w).height(h).background(if (on) SoftOn else Soft).border(0.5.dp, Hairline),
-        contentAlignment = Alignment.Center,
-    ) { Text(text, color = if (on) Ink else Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Clip) }
-}
-
-@Composable
-private fun GridCell(st: StyledCell?, w: Dp, h: Dp, z: Float, selected: Boolean, active: Boolean, onClick: () -> Unit) {
-    val text = st?.text.orEmpty()
-    val fill = st?.bg?.takeIf { it >= 0 }?.let { Color(0xFF000000.toInt() or it) }
-    val ink = st?.fg?.takeIf { it >= 0 }?.let { Color(0xFF000000.toInt() or it) } ?: Ink
-    val numeric = text.isNotEmpty() && text.trim().replace(",", "").removeSuffix("%").removePrefix("$").toDoubleOrNull() != null
-    val align = when (st?.align?.toInt()) {
-        1 -> Alignment.CenterStart
-        2 -> Alignment.Center
-        3 -> Alignment.CenterEnd
-        else -> if (numeric) Alignment.CenterEnd else Alignment.CenterStart
-    }
-    var mod = Modifier.width(w).height(h).background(fill ?: Surf)
-    if (selected && !active) mod = mod.background(SoftOn.copy(alpha = 0.45f))
-    mod = mod.border(0.5.dp, Hairline)
-    if (active) mod = mod.border(BorderStroke(2.dp, WordBlue))
-    Box(mod.clickable(onClick = onClick).padding(horizontal = 6.dp), contentAlignment = align) {
-        if (text.isNotEmpty()) {
-            val decoration = when {
-                st?.underline == true && st.strike -> TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
-                st?.underline == true -> TextDecoration.Underline
-                st?.strike == true -> TextDecoration.LineThrough
-                else -> null
-            }
-            Text(
-                text, color = ink, maxLines = 1, overflow = TextOverflow.Clip,
-                fontSize = ((st?.size ?: 11f) * 1.2f * z).coerceIn(8f, 44f).sp,
-                fontWeight = if (st?.bold == true) FontWeight.Bold else FontWeight.Normal,
-                fontStyle = if (st?.italic == true) FontStyle.Italic else FontStyle.Normal,
-                textDecoration = decoration,
-            )
-        }
-    }
-}
+private fun MenuItem(label: String, onClick: () -> Unit) = DropdownMenuItem({ Text(label, fontSize = 14.sp) }, onClick)
 
 // ---- bottom ---------------------------------------------------------------------------------------------------------
 
@@ -254,7 +228,7 @@ private fun GridCell(st: StyledCell?, w: Dp, h: Dp, z: Float, selected: Boolean,
 private fun StatusBar(m: EditorModel) {
     Row(Modifier.fillMaxWidth().background(WordBlue).padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            m.summary.ifEmpty { if (m.extend) "Tap a cell to stretch the selection" else "Ready" },
+            m.summary.ifEmpty { "Ready" },
             Modifier.weight(1f), color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         Text("${(m.zoom * 100).toInt()}%", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -263,7 +237,7 @@ private fun StatusBar(m: EditorModel) {
 
 @Composable
 private fun QuickBar(m: EditorModel, d: Dispatcher, actions: EditorActions) {
-    val cur = m.cell(m.sel.row, m.sel.col)
+    val cur = m.active
     Row(
         Modifier.fillMaxWidth().background(Surf).navigationBarsPadding().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -276,7 +250,7 @@ private fun QuickBar(m: EditorModel, d: Dispatcher, actions: EditorActions) {
         QDivider()
         QBtn(Icons.Default.FormatBold, "Bold", active = cur?.bold == true) { d.id("home.bold") }
         QBtn(Icons.Default.FormatItalic, "Italic", active = cur?.italic == true) { d.id("home.italic") }
-        QBtn(Icons.Default.FormatUnderlined, "Underline", active = cur?.underline == true) { d.id("home.underline") }
+        QBtn(Icons.Default.FormatUnderlined, "Underline", active = (cur?.underline?.toInt() ?: 0) != 0) { d.id("home.underline") }
         QBtn(Icons.Default.FormatColorFill, "Fill colour") { d.id("home.fillColor") }
         QDivider()
         QBtn(Icons.Default.Functions, "Insert function") { m.panel = Panel.Functions }
@@ -284,7 +258,7 @@ private fun QuickBar(m: EditorModel, d: Dispatcher, actions: EditorActions) {
         QBtn(Icons.Default.FilterList, "Filter", enabled = m.isEnabled("data.filter")) { d.id("data.filter") }
         QBtn(Icons.Default.Sort, "Sort A to Z", enabled = m.isEnabled("data.sortAscending")) { d.id("data.sortAscending") }
         QDivider()
-        QBtn(Icons.Default.SelectAll, "Select a range", active = m.extend) { m.toggleExtend() }
+        QBtn(Icons.Default.SelectAll, "Select all") { m.select(0, 0, MAX_ROW, MAX_COL, 0, 0) }
     }
 }
 

@@ -1,5 +1,3 @@
-@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-
 package com.willkez.sheets.grid
 
 import androidx.compose.foundation.background
@@ -45,6 +43,7 @@ fun PanelHost(m: EditorModel, d: Dispatcher) {
         is Panel.TellMe -> TellMeSheet(m, d, close)
         is Panel.Functions -> FunctionsSheet(m, close)
         is Panel.Rename -> RenameSheet(p, m, close)
+        is Panel.GoTo -> GoToSheet(m, close)
     }
 }
 
@@ -221,5 +220,18 @@ fun SheetTabs(m: EditorModel) {
             }
         }
         IconButton({ m.run("home.insertSheet") }, Modifier.size(36.dp)) { Icon(Icons.Default.Add, "Add sheet", tint = tabColor("Home")) }
+    }
+}
+
+// ---- Go to (the Name Box) ----------------------------------------------------------------------------------------------
+
+@Composable
+private fun GoToSheet(m: EditorModel, onDismiss: () -> Unit) {
+    var ref by remember { mutableStateOf("") }
+    AppSheet(onDismiss) {
+        SheetTitle("Go to", "A cell, a range, or a name")
+        OutlinedTextField(ref, { ref = it }, label = { Text("e.g. D25, B2:E9, Sales") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(8.dp))
+        PrimaryButton("Go", enabled = ref.isNotBlank()) { m.goTo(ref.trim()) }
     }
 }

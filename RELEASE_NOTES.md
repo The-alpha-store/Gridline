@@ -2,13 +2,11 @@
 
 Gridline is an Android spreadsheet app for students, running on the GridCraft Rust engine.
 
-- Excel-style ribbon built from the engine itself: Home, Insert, Page Layout, Formulas, Data, Review, View, plus
-  contextual Table and PivotTable tabs; hundreds of commands, each with an icon, enabled/disabled state and a generated
-  input form when it needs one.
-- "Tell me what you want to do": search every command.
-- Cells drawn with their real formatting (fills, colours, bold/italic/underline, alignment, column widths).
-- Formula bar, function finder (all engine functions with descriptions), Find and replace, sheet tabs (add, rename, hide, delete).
-- Student templates on the Home screen; open and save .xlsx and .csv.
-- Files: `Gridline-<version>.apk` (install on phones), `Gridline-<version>.aab` (Play Store), `SHA256SUMS.txt` (checksums).
+- A real sheet: formatted cells drawn with fills, borders, merged cells, conditional formats (colour scales, data bars, icons), number-format colours, wrapped and rotated text.
+- Touch editing: tap, double-tap, long-press menus, drag to scroll, pinch to zoom, select rows and columns from their headers, resize them by dragging, extend the selection or AutoFill with handles.
+- Formula bar with function finder, Go To, Find and replace, sheet tabs.
+- A ribbon with the engine's own command tree (Home, Insert, Page Layout, Formulas, Data, Review, View, contextual tabs), a generated input form for any command that needs one, and a search over every command.
+- Student templates; open and save .xlsx and .csv.
+- Files: `Gridline-<version>.apk`, `Gridline-<version>.aab`, `SHA256SUMS.txt`.
 
-Built from the open-source GridCraft engine (MIT OR Apache-2.0). Not affiliated with Microsoft.
+Built from the open-source GridCraft engine (MIT OR Apache-2.0).

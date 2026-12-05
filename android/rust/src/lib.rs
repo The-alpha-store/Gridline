@@ -3,8 +3,9 @@
 //! Pattern copied from Inkwell: execute(commandId, json) + small read-only views.
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
-use gridcraft_core::{CellRef, RangeRef};
-use gridcraft_model::{Color, HAlign, PatternType, Underline};
+use gridcraft_core::{CellRef, RangeRef, Value, MAX_COLS, MAX_ROWS};
+use gridcraft_engine::cf::CfCache;
+use gridcraft_model::{BorderLine, BorderStyle, Color, HAlign, LineIndex, PatternType, Sheet, Style, Theme, Underline, VAlign, Workbook};
 use gridcraft_engine::{display, io, Session, Trust, DocState};
 use std::sync::Mutex;
 
@@ -41,6 +42,149 @@ pub struct CatalogItem { pub tab: String, pub group: String, pub label: String, 
 /// Every command the engine has (for "Tell me what you want to do"), with whether it can run right now.
 #[derive(uniffi::Record)]
 pub struct CommandEntry { pub id: String, pub label: String, pub location: String, pub params: String, pub enabled: bool }
+
+/// One border edge of a cell. `style`: 0 none, 1 thin, 2 medium, 3 thick, 4 dashed, 5 dotted, 6 double. `color`: 0xRRGGBB or -1 (automatic).
+#[derive(uniffi::Record)]
+pub struct Edge { pub style: u8, pub color: i32 }
+
+/// Everything the phone needs to paint one cell exactly as the desktop grid does: style + table style + conditional
+/// format + number format already combined. Colours are 0xRRGGBB, -1 = automatic / none.
+#[derive(uniffi::Record)]
+pub struct RenderCell {
+    pub row: u32, pub col: u32, pub text: String, pub numeric: bool,
+    pub fg: i32, pub bg: i32,
+    pub bold: bool, pub italic: bool, pub underline: u8, pub strike: bool, pub size: f32,
+    pub halign: u8, pub valign: u8, pub wrap: bool, pub indent: u8, pub rotation: i16,
+    pub left: Edge, pub right: Edge, pub top: Edge, pub bottom: Edge,
+    pub bar_frac: f32, pub bar_color: i32, pub icon_set: String, pub icon_index: i32,
+    pub span_rows: u32, pub span_cols: u32,
+}
+
+/// One picture of the visible part of the sheet. Sizes are in sheet pixels (96 dpi, zoom 100%); 0 = hidden line.
+#[derive(uniffi::Record)]
+pub struct Frame {
+    pub first_row: u32, pub first_col: u32, pub row_start: f32, pub col_start: f32,
+    pub row_sizes: Vec<f32>, pub col_sizes: Vec<f32>,
+    pub cells: Vec<RenderCell>,
+    pub sel: SelectionInfo,
+    pub edit_text: String, pub summary: String,
+    pub can_undo: bool, pub can_redo: bool,
+    pub sheets: Vec<String>, pub active_sheet: u32,
+    pub extent_w: f32, pub extent_h: f32,
+    pub gridlines: bool, pub headings: bool,
+    pub frozen_rows: u32, pub frozen_cols: u32,
+    pub revision: u64,
+}
+
+fn rgb_i(c: &Color, theme: &Theme) -> i32 {
+    c.resolve(theme).map_or(-1, |[r, g, b]| (i32::from(r) << 16) | (i32::from(g) << 8) | i32::from(b))
+}
+
+fn pack(rgb: [u8; 3]) -> i32 { (i32::from(rgb[0]) << 16) | (i32::from(rgb[1]) << 8) | i32::from(rgb[2]) }
+
+fn edge_of(b: &BorderLine, theme: &Theme) -> Edge {
+    let style = match b.style {
+        BorderStyle::None => 0,
+        BorderStyle::Thin | BorderStyle::Hair => 1,
+        BorderStyle::Medium | BorderStyle::MediumDashed | BorderStyle::MediumDashDot | BorderStyle::MediumDashDotDot => 2,
+        BorderStyle::Thick => 3,
+        BorderStyle::Dashed | BorderStyle::DashDot | BorderStyle::DashDotDot | BorderStyle::SlantDashDot => 4,
+        BorderStyle::Dotted => 5,
+        BorderStyle::Double => 6,
+    };
+    Edge { style, color: rgb_i(&b.color, theme) }
+}
+
+/// The desktop grid's `look()` + `display_text()` without the painting: what is drawn in cell `c`.
+fn render_cell(wb: &Workbook, si: usize, sh: &Sheet, cf: &mut CfCache, c: CellRef, width_px: f32, span: (u32, u32)) -> RenderCell {
+    let theme = &wb.theme;
+    let mut style: Style = wb.styles.get(sh.style_id(c)).clone();
+    if let Some(t) = sh.table_at(c) {
+        style = gridcraft_engine::tables::table_cell_shown_style(wb, si, t, cf.table_edges(sh, t), c);
+    }
+    let cfl = cf.look(wb, si, c);
+    if let Some(l) = &cfl {
+        if let Some(st) = &l.style {
+            if st.fill.pattern != PatternType::None { style.fill = st.fill; }
+            if st.font.color != Color::Auto { style.font.color = st.font.color; }
+            if st.font.bold { style.font.bold = true; }
+            if st.font.italic { style.font.italic = true; }
+            if st.font.underline != Underline::None { style.font.underline = st.font.underline; }
+            if st.font.strike { style.font.strike = true; }
+            if st.num_fmt.as_str() != "General" { style.num_fmt = st.num_fmt.clone(); }
+            for (dst, src) in [
+                (&mut style.borders.left, st.borders.left),
+                (&mut style.borders.right, st.borders.right),
+                (&mut style.borders.top, st.borders.top),
+                (&mut style.borders.bottom, st.borders.bottom),
+            ] {
+                if !src.is_none() { *dst = src; }
+            }
+        }
+    }
+    let mut bg = match style.fill.pattern {
+        PatternType::None => -1,
+        PatternType::Solid => rgb_i(&style.fill.fg, theme),
+        _ => {
+            let fg = style.fill.fg.resolve(theme).unwrap_or([0, 0, 0]);
+            let b = style.fill.bg.resolve(theme).unwrap_or([255, 255, 255]);
+            let mix = |i: usize| ((u16::from(fg[i]) + u16::from(b[i]) * 3) / 4) as u8;
+            pack([mix(0), mix(1), mix(2)])
+        }
+    };
+    if let Some(rgb) = cfl.as_ref().and_then(|l| l.scale_fill) { bg = pack(rgb); }
+    let mut fg = rgb_i(&style.font.color, theme);
+
+    // The text, as the desktop grid shows it.
+    let v: Value = sh.value(c);
+    let code = style.num_fmt.as_str().to_string();
+    let mut numeric = false;
+    let mut text = String::new();
+    if sh.show_formulas && sh.cell(c).is_some_and(|x| x.formula.is_some()) {
+        text = sh.cell(c).and_then(|x| x.formula.as_ref()).map(|f| format!("={}", f.text)).unwrap_or_default();
+    } else if !sh.show_zeros && v.as_f64() == Some(0.0) {
+        // zeros are hidden on this sheet
+    } else if code == "checkbox" && matches!(v, Value::Bool(_) | Value::Empty) {
+        text = if matches!(v, Value::Bool(true)) { "\u{2611}".to_string() } else { "\u{2610}".to_string() };
+    } else if code == "General" && matches!(v, Value::Number(_)) {
+        if let Value::Number(n) = v {
+            numeric = true;
+            let max_chars = ((width_px - 4.0) / 7.0).floor().max(1.0) as usize;
+            text = match gridcraft_engine::numfmt::format_general_fit(n, max_chars.min(11)) {
+                Some(t) => t,
+                None => "#".repeat(max_chars.max(1)),
+            };
+        }
+    } else {
+        let f = gridcraft_engine::display::format(&v, &code, wb);
+        numeric = f.numeric;
+        text = f.text;
+        if let Some(rgb) = f.color.and_then(|c| c.rgb()) { fg = pack(rgb); }
+    }
+    if cfl.as_ref().is_some_and(|l| l.hide_value) { text.clear(); }
+
+    let halign = match style.align.h { HAlign::Left => 1, HAlign::Center | HAlign::CenterAcross => 2, HAlign::Right => 3, _ => 0 };
+    let valign = match style.align.v { VAlign::Top => 0, VAlign::Center | VAlign::Justify | VAlign::Distributed => 1, VAlign::Bottom => 2 };
+    let (bar_frac, bar_color) = cfl.as_ref().and_then(|l| l.bar).map_or((0.0, -1), |(f, rgb, _)| (f, pack(rgb)));
+    let (icon_set, icon_index) = cfl.as_ref().and_then(|l| l.icon.clone()).map_or((String::new(), -1), |(n, i)| (n, i as i32));
+
+    RenderCell {
+        row: c.row, col: c.col, text, numeric, fg, bg,
+        bold: style.font.bold, italic: style.font.italic,
+        underline: match style.font.underline { Underline::None => 0, Underline::Double => 2, _ => 1 },
+        strike: style.font.strike, size: style.font.size,
+        halign, valign, wrap: style.align.wrap, indent: style.align.indent, rotation: style.align.rotation,
+        left: edge_of(&style.borders.left, theme), right: edge_of(&style.borders.right, theme),
+        top: edge_of(&style.borders.top, theme), bottom: edge_of(&style.borders.bottom, theme),
+        bar_frac, bar_color, icon_set, icon_index,
+        span_rows: span.0, span_cols: span.1,
+    }
+}
+
+fn is_plain(c: &RenderCell) -> bool {
+    c.text.is_empty() && c.bg < 0 && c.bar_frac <= 0.0 && c.icon_index < 0
+        && c.left.style == 0 && c.right.style == 0 && c.top.style == 0 && c.bottom.style == 0
+}
 
 fn num(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", n as i64) } else { format!("{n:.4}").trim_end_matches('0').trim_end_matches('.').to_string() }
@@ -120,6 +264,84 @@ impl MobileSession {
             (n, Some(avg)) if n > 0 && st.count > 1 => format!("Average {}  ·  Count {}  ·  Sum {}", num(avg), st.count, num(st.sum)),
             _ if st.count > 1 => format!("Count {}", st.count),
             _ => String::new(),
+        })
+    }
+
+    /// Everything needed to draw the part of the active sheet around (scroll_x, scroll_y), in sheet pixels, plus the
+    /// selection, formula-bar text, status text, undo state and sheet tabs: one consistent snapshot per call.
+    pub fn frame(&self, scroll_x: f32, scroll_y: f32, view_w: f32, view_h: f32) -> Result<Frame, BridgeError> {
+        let s = self.inner.lock().map_err(fail)?;
+        let d: &DocState = s.doc().map_err(fail)?;
+        let sheet = gridcraft_engine::active_sheet(&s).ok_or_else(|| fail("no sheet"))?;
+        let si = d.wb.active_sheet();
+        let ri = LineIndex::new(&sheet.rows, sheet.default_row_height, MAX_ROWS);
+        let ci = LineIndex::new(&sheet.cols, sheet.default_col_width, MAX_COLS);
+
+        // The window: the viewport plus half a screen each way, capped so a zoomed-out view stays cheap.
+        let x0 = f64::from((scroll_x - view_w * 0.5).max(0.0));
+        let y0 = f64::from((scroll_y - view_h * 0.5).max(0.0));
+        let first_col = ci.at(x0);
+        let first_row = ri.at(y0);
+        let last_col = ci.at(f64::from(scroll_x + view_w * 1.5)).min(first_col + 80).min(MAX_COLS - 1);
+        let last_row = ri.at(f64::from(scroll_y + view_h * 1.5)).min(first_row + 300).min(MAX_ROWS - 1);
+        let col_sizes: Vec<f32> = (first_col..=last_col).map(|c| (ci.start(c + 1) - ci.start(c)) as f32).collect();
+        let row_sizes: Vec<f32> = (first_row..=last_row).map(|r| (ri.start(r + 1) - ri.start(r)) as f32).collect();
+
+        let mut cf = CfCache::new();
+        let mut cells = Vec::new();
+        for r in first_row..=last_row {
+            if row_sizes[(r - first_row) as usize] <= 0.0 { continue; }
+            for c in first_col..=last_col {
+                let w = col_sizes[(c - first_col) as usize];
+                if w <= 0.0 { continue; }
+                let cr = CellRef::new(r, c);
+                let span = match sheet.merge_at(cr) {
+                    Some(m) if m.start != cr => continue,
+                    Some(m) => (m.end.row - m.start.row + 1, m.end.col - m.start.col + 1),
+                    None => (1, 1),
+                };
+                let rc = render_cell(&d.wb, si, sheet, &mut cf, cr, w, span);
+                if !is_plain(&rc) || span != (1, 1) { cells.push(rc); }
+            }
+        }
+        // A merged area whose top-left cell is scrolled out of the window still has to be drawn.
+        for m in &sheet.merges {
+            let overlaps = m.end.row >= first_row && m.start.row <= last_row && m.end.col >= first_col && m.start.col <= last_col;
+            let anchor_in = m.start.row >= first_row && m.start.row <= last_row && m.start.col >= first_col && m.start.col <= last_col;
+            if overlaps && !anchor_in {
+                let w = (ci.start(m.start.col + 1) - ci.start(m.start.col)) as f32;
+                cells.push(render_cell(&d.wb, si, sheet, &mut cf, m.start, w, (m.end.row - m.start.row + 1, m.end.col - m.start.col + 1)));
+            }
+        }
+
+        let cur = d.selection.current();
+        let sel = SelectionInfo {
+            active_row: d.selection.active.row, active_col: d.selection.active.col,
+            r0: cur.start.row, c0: cur.start.col, r1: cur.end.row, c1: cur.end.col,
+        };
+        let (used_r, used_c) = sheet.used_range().map_or((0, 0), |u| (u.end.row, u.end.col));
+        let extent_w = ci.start(used_c + 30).max(ci.start(last_col + 1) + f64::from(view_w)) as f32;
+        let extent_h = ri.start(used_r + 60).max(ri.start(last_row + 1) + f64::from(view_h)) as f32;
+        let (frozen_rows, frozen_cols) = sheet.freeze.unwrap_or((0, 0));
+        let st = display::stats(sheet, &d.selection.ranges);
+        let summary = match (st.numeric, st.average) {
+            (n, Some(avg)) if n > 0 && st.count > 1 => format!("Average {}  ·  Count {}  ·  Sum {}", num(avg), st.count, num(st.sum)),
+            _ if st.count > 1 => format!("Count {}", st.count),
+            _ => String::new(),
+        };
+        Ok(Frame {
+            first_row, first_col,
+            row_start: ri.start(first_row) as f32, col_start: ci.start(first_col) as f32,
+            row_sizes, col_sizes, cells, sel,
+            edit_text: display::edit_text(&d.wb, sheet, CellRef::new(d.selection.active.row, d.selection.active.col)),
+            summary,
+            can_undo: !d.undo.is_empty(), can_redo: !d.redo.is_empty(),
+            sheets: d.wb.sheets.iter().map(|sh| sh.name.clone()).collect(),
+            active_sheet: si as u32,
+            extent_w, extent_h,
+            gridlines: sheet.show_gridlines, headings: sheet.show_headings,
+            frozen_rows, frozen_cols,
+            revision: d.revision,
         })
     }
 
@@ -312,6 +534,21 @@ mod tests {
         assert!(session.enabled_commands().iter().any(|id| id == "home.bold"));
         assert!(!session.sheet_names().is_empty());
         assert_eq!(session.col_widths(3).len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn frame_has_cells_borders_and_extent() -> Result<(), BridgeError> {
+        let session = MobileSession::new();
+        session.execute("cell.set".into(), r#"{"cell":"B2","input":"=1+2"}"#.into())?;
+        session.execute("selection.set".into(), r#"{"range":"B2"}"#.into())?;
+        session.execute("home.borders".into(), r#"{"preset":"all"}"#.into())?;
+        let f = session.frame(0.0, 0.0, 400.0, 600.0)?;
+        let b2 = f.cells.iter().find(|c| c.row == 1 && c.col == 1);
+        assert!(b2.is_some_and(|c| c.text == "3" && c.numeric && c.left.style > 0 && c.bottom.style > 0));
+        assert!(f.extent_w > 400.0 && f.extent_h > 600.0);
+        assert!(!f.col_sizes.is_empty() && !f.row_sizes.is_empty());
+        assert_eq!((f.sel.active_row, f.sel.active_col), (1, 1));
         Ok(())
     }
 

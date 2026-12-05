@@ -35,6 +35,19 @@ docs/ KICKOFF_PROMPT.md FEASIBILITY.md INKWELL_LESSONS.md
 **Status: nothing compiled yet** (the sandbox has no network for cargo/Gradle); the first CI run is the real test.
 Placeholder logo; replace it.
 
+## How the sheet works (v6)
+The grid is one Compose `Canvas` (`grid/SheetCanvas.kt`), not a table of widgets. The Rust bridge's `frame(scrollX, scrollY, w, h)`
+returns one consistent snapshot per call: the visible window's cells already styled the way the desktop grid styles them
+(base style + table style + conditional formats + number format and colour, borders, merges), line sizes, selection,
+formula-bar text, status text, undo state, sheet tabs. `grid/EditorModel.kt` runs every engine call on one background
+thread, in order, and builds a `Layout` (positions, hit-testing, cell lookup) per frame. Touch map:
+- tap selects; tap the selected cell or long-press for a menu; double-tap edits; Enter in the formula bar goes down, the arrow button goes right;
+- drag scrolls (with fling), two fingers zoom;
+- tap a column/row header to select it, drag across headers to select several, drag a header edge to resize (`home.columnWidth` / `home.rowHeight`);
+- drag the corner handles to extend the selection, drag the square handle to AutoFill (`edit.autoFill`);
+- long-press a cell and drag to select a range; the address box opens Go To.
+Not drawn yet: frozen panes, cell comments, hyperlinks, pictures, charts, shapes.
+
 ## How the ribbon works (same idea as InkType)
 Gridline does not hand-draw 300 buttons. The Rust bridge asks the engine for Excel's own ribbon tree
 (`gridcraft_engine::catalog::CATALOG`: tab, group, label) intersected with the commands the engine really has, and the

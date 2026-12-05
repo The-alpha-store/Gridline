@@ -147,7 +147,7 @@ private fun HomeGroups(m: EditorModel, d: Dispatcher, accent: Color) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 MiniBtn("home.bold", "Bold", on("home.bold"), cur?.bold == true, accent) { d.id("home.bold") }
                 MiniBtn("home.italic", "Italic", on("home.italic"), cur?.italic == true, accent) { d.id("home.italic") }
-                MiniBtn("home.underline", "Underline", on("home.underline"), cur?.underline == true, accent) { d.id("home.underline") }
+                MiniBtn("home.underline", "Underline", on("home.underline"), ((cur?.underline?.toInt() ?: 0) != 0), accent) { d.id("home.underline") }
                 MiniBtn("home.strikethrough", "Strikethrough", on("home.strikethrough"), cur?.strike == true, accent) { d.id("home.strikethrough") }
                 MiniBtn("home.fontColor", "Text colour", on("home.fontColor"), false, accent) { d.id("home.fontColor") }
                 MiniBtn("home.fillColor", "Fill colour", on("home.fillColor"), false, accent) { d.id("home.fillColor") }
@@ -165,9 +165,9 @@ private fun HomeGroups(m: EditorModel, d: Dispatcher, accent: Color) {
                 MiniBtn("home.wrapText", "Wrap text", on("home.wrapText"), false, accent) { d.id("home.wrapText") }
             }
             Row {
-                MiniBtn("home.alignLeft", "Left", on("home.alignLeft"), cur?.align?.toInt() == 1, accent) { d.id("home.alignLeft") }
-                MiniBtn("home.alignCenter", "Centre", on("home.alignCenter"), cur?.align?.toInt() == 2, accent) { d.id("home.alignCenter") }
-                MiniBtn("home.alignRight", "Right", on("home.alignRight"), cur?.align?.toInt() == 3, accent) { d.id("home.alignRight") }
+                MiniBtn("home.alignLeft", "Left", on("home.alignLeft"), cur?.halign?.toInt() == 1, accent) { d.id("home.alignLeft") }
+                MiniBtn("home.alignCenter", "Centre", on("home.alignCenter"), cur?.halign?.toInt() == 2, accent) { d.id("home.alignCenter") }
+                MiniBtn("home.alignRight", "Right", on("home.alignRight"), cur?.halign?.toInt() == 3, accent) { d.id("home.alignRight") }
                 MiniBtn("home.mergeCenter", "Merge and centre", on("home.mergeCenter"), false, accent) { d.id("home.mergeCenter") }
             }
         }
